@@ -72,7 +72,7 @@ export class StopFence {
   try{
    const state=this.state();if(!state)return false;
    let generation=0,previous='0'.repeat(64),stopped=1;
-   for(const row of this.#db.prepare('SELECT * FROM stop_audit ORDER BY generation').iterate()){
+   for(const row of this.#db.prepare('SELECT * FROM stop_audit ORDER BY generation').all()){
     if(row.generation!==++generation||![0,1].includes(row.stopped)||row.previous!==previous||row.digest!==digest(generation,row.stopped,previous))return false;
     previous=row.digest;stopped=row.stopped;
    }
