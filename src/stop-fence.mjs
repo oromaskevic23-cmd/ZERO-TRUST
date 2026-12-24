@@ -23,7 +23,7 @@ export class StopFence {
   if(anchor!==null){if(!(anchor.keys instanceof Map)||typeof anchor.domain!=='string'||typeof anchor.clock!=='function')throw Error('invalid anchor configuration');this.#anchor={keys:new Map(anchor.keys),domain:anchor.domain,clock:anchor.clock};}
   ensurePrivateDatabaseFile(path);
   this.#db=new DatabaseSync(path);
-  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS local_effect (org TEXT NOT NULL, permit_id TEXT NOT NULL, subject TEXT NOT NULL, generation INTEGER NOT NULL, result_digest TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS revocation_floor (org TEXT PRIMARY KEY, issuer TEXT NOT NULL, epoch INTEGER NOT NULL, issued_at INTEGER NOT NULL, revoked_hash TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_root (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_policy (id INTEGER PRIMARY KEY CHECK(id=1)) STRICT; CREATE TABLE IF NOT EXISTS agent_quarantine (org TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(org,subject)) STRICT; CREATE TABLE IF NOT EXISTS anchor_policy (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS used_anchor_challenge (challenge TEXT PRIMARY KEY) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
+  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS execution_outbox (org TEXT NOT NULL, permit_id TEXT NOT NULL, subject TEXT NOT NULL, generation INTEGER NOT NULL, epoch INTEGER NOT NULL, operation_digest TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS local_effect (org TEXT NOT NULL, permit_id TEXT NOT NULL, subject TEXT NOT NULL, generation INTEGER NOT NULL, result_digest TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS revocation_floor (org TEXT PRIMARY KEY, issuer TEXT NOT NULL, epoch INTEGER NOT NULL, issued_at INTEGER NOT NULL, revoked_hash TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_root (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_policy (id INTEGER PRIMARY KEY CHECK(id=1)) STRICT; CREATE TABLE IF NOT EXISTS agent_quarantine (org TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(org,subject)) STRICT; CREATE TABLE IF NOT EXISTS anchor_policy (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS used_anchor_challenge (challenge TEXT PRIMARY KEY) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
   try{
    this.#db.exec('BEGIN IMMEDIATE');
    if(this.#anchor){
@@ -65,7 +65,7 @@ export class StopFence {
  }
  // Trusted host diagnostics only; never expose to untrusted callers.
  lastDenial(){return this.#lastDenial;}
- reserve(org,id,generation,proof=null,challenge=null,subject=null,revocationEpoch=null,identity=null,resultDigest=null){
+ reserve(org,id,generation,proof=null,challenge=null,subject=null,revocationEpoch=null,identity=null,resultDigest=null,operationDigest=null){
   this.#lastDenial='INVALID_REQUEST';
   let stage='INVALID_REQUEST';
   try{
@@ -98,6 +98,10 @@ export class StopFence {
     if(resultDigest!==null){
      stage='LOCAL_EFFECT';if(!this.#identityRoot||typeof resultDigest!=='string'||!/^[a-f0-9]{64}$/.test(resultDigest))throw Error('invalid local effect');
      this.#db.prepare('INSERT INTO local_effect VALUES(?,?,?,?,?)').run(org,id,subject,generation,resultDigest);
+    }
+    if(operationDigest!==null){
+     stage='OUTBOX';if(!this.#identityRoot||resultDigest!==null||typeof operationDigest!=='string'||!/^[a-f0-9]{64}$/.test(operationDigest)||id!==operationDigest)throw Error('invalid operation binding');
+     this.#db.prepare('INSERT INTO execution_outbox VALUES(?,?,?,?,?,?)').run(org,id,subject,generation,revocationEpoch,operationDigest);
     }
     stage='COMMIT';this.#db.exec('COMMIT');this.#lastDenial=null;return true;
    }catch{this.#lastDenial=stage;this.#db.exec('ROLLBACK');return false;}
