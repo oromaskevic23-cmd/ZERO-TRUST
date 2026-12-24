@@ -21,3 +21,17 @@ test('audit chain detects modification',()=>{
  assert.equal(fence.state().stopped,1);
  }finally{db?.close();fence?.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('active fence denies reservation after audit corruption',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'zt-audit-active-')),path=join(dir,'state.db');
+ let fence,db;
+ try{
+ fence=new StopFence(path);
+ assert.equal(fence.transition(false,0),true);
+ assert.equal(fence.reserve('org','a'.repeat(64),1),true);
+ db=new DatabaseSync(path);
+ db.exec("DELETE FROM stop_audit WHERE generation=1");
+ assert.equal(fence.verifyAudit(),false);
+ assert.equal(fence.reserve('org','b'.repeat(64),1),false);
+ }finally{db?.close();fence?.close();rmSync(dir,{recursive:true,force:true});}
+});
