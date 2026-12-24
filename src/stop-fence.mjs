@@ -141,6 +141,26 @@ export class StopFence {
    }catch{this.#db.exec('ROLLBACK');return false;}
   }catch{return false;}
  }
+ // Recovery classification only. Never dispatch or retry an uncertain effect.
+ recoveryState(org,id){
+  try{
+   if(!this.#executionRoot||!this.#identityRoot||typeof org!=='string'||!org||typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id))return 'UNKNOWN';
+   this.#db.exec('BEGIN');
+   try{
+    if(!this.verifyAudit()||!this.#policyMatches()||!this.#rootMatches()||!this.#executionMatches())throw Error('integrity');
+    const row=this.#db.prepare('SELECT * FROM execution_outbox WHERE org=? AND permit_id=?').get(org,id);
+    const claim=this.#db.prepare('SELECT generation FROM execution_claim WHERE org=? AND permit_id=?').get(org,id);
+    const state=this.state();
+    let result='UNKNOWN';
+    if(row&&state&&row.operation_digest===id&&this.#db.prepare('SELECT 1 FROM fenced_reservation WHERE org=? AND permit_id=?').get(org,id)){
+     if(claim)result=claim.generation===row.generation?'RECONCILIATION_REQUIRED':'UNKNOWN';
+     else if(state.stopped!==0||state.generation!==row.generation||this.#db.prepare('SELECT epoch FROM revocation_floor WHERE org=?').get(org)?.epoch!==row.epoch||this.#db.prepare('SELECT 1 FROM agent_quarantine WHERE org=? AND subject=?').get(org,row.subject))result='BLOCKED';
+     else result='REVALIDATION_REQUIRED';
+    }
+    this.#db.exec('COMMIT');return result;
+   }catch{this.#db.exec('ROLLBACK');return 'UNKNOWN';}
+  }catch{return 'UNKNOWN';}
+ }
  verifyAudit(){
   try{
    const state=this.state();if(!state)return false;
