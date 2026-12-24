@@ -13,7 +13,22 @@ export class StopFence {
   if(anchor!==null){if(!(anchor.keys instanceof Map)||typeof anchor.domain!=='string'||typeof anchor.clock!=='function')throw Error('invalid anchor configuration');this.#anchor={keys:new Map(anchor.keys),domain:anchor.domain,clock:anchor.clock};}
   ensurePrivateDatabaseFile(path);
   this.#db=new DatabaseSync(path);
-  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS used_anchor_challenge (challenge TEXT PRIMARY KEY) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
+  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS anchor_policy (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS used_anchor_challenge (challenge TEXT PRIMARY KEY) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
+  try{
+   this.#db.exec('BEGIN IMMEDIATE');
+   if(this.#anchor){
+    const entries=[...this.#anchor.keys].map(([id,key])=>[id,key.export({type:'spki',format:'der'}).toString('hex')]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+    if(entries.length!==4||entries.some(([id])=>typeof id!=='string'||!id)||new Set(entries.map(e=>e[1])).size!==4||[...this.#anchor.keys.values()].some(k=>k.type!=='public'||k.asymmetricKeyType!=='ed25519')||!this.#anchor.domain||this.#anchor.domain.length>128)throw Error('invalid anchor policy');
+    this.#anchor.fingerprint=createHash('sha256').update(JSON.stringify([this.#anchor.domain,entries])).digest('hex');
+    this.#db.prepare('INSERT OR IGNORE INTO anchor_policy VALUES(1,?)').run(this.#anchor.fingerprint);
+   }
+   if(!this.#policyMatches())throw Error('anchor policy mismatch');
+   this.#db.exec('COMMIT');
+  }catch(e){this.#db.close();throw e;}
+ }
+ #policyMatches(){
+  const row=this.#db.prepare('SELECT fingerprint FROM anchor_policy WHERE id=1').get();
+  return this.#anchor?row?.fingerprint===this.#anchor.fingerprint:!row;
  }
  state(){try{return this.#db.prepare('SELECT stopped,generation FROM stop_fence WHERE id=1').get()??null;}catch{return null;}}
  // Caller must authenticate Owner authority independently.
@@ -37,6 +52,7 @@ export class StopFence {
    this.#db.exec('BEGIN IMMEDIATE');
    try{
     if(!this.verifyAudit())throw Error('audit integrity');
+    if(!this.#policyMatches())throw Error('anchor policy mismatch');
     if(this.#anchor){
      const state=this.state(),head=this.#db.prepare('SELECT digest FROM stop_audit ORDER BY generation DESC LIMIT 1').get();
      if(!state||state.stopped!==0||state.generation!==generation||!head||typeof challenge!=='string'||!verifyAnchorQuorum(proof?.payload,proof?.signatures,this.#anchor.keys,{domain:this.#anchor.domain,generation,digest:head.digest,challenge},this.#anchor.clock()))throw Error('anchor quorum');
