@@ -80,3 +80,30 @@ The enforcement point must reject missing, malformed, stale or ambiguous state. 
 The STOP/effect race requires resource-side fencing and a defined linearization point. A remote check followed by an unguarded write is insufficient. Public/Private Boundary and CRYPTO IMPERIAL Ecosystem Boundary remain mandatory.
 
 **Status: DESIGN ONLY.** No live revocation service, resource enforcement point, transport identity, cancellation integration or independent test result is established by this contract.
+
+## Enterprise workload attestation — proposed contract
+
+Bind each Nano Core Agent AI Passport to an organization-scoped workload identity, ephemeral public key, approved artifact digest and policy version. A trusted verifier must validate challenge-bound evidence against explicitly configured trust roots and reference measurements. Self-reported hashes alone are not attestation. Software-only evidence must not be represented as hardware-backed evidence.
+
+Separate enrollment, evidence verification and authorization. Guardian Core evaluates verified claims; Approval Gateway issues scoped permits; resource enforcement checks current authority. Owner STOP and Architect Veto dominate. ORION remains advisory. No biometric data, production keys or private measurements enter the public repository.
+
+### Key lifecycle and containment
+
+Generate keys within the workload trust boundary; prefer non-exportable keys where supported. Require proof of possession, bounded credential lifetime, authenticated rotation and revocation. Reject retired keys after authorized cutover. On compromise, quarantine the workload, revoke affected authority, preserve audit evidence and require fresh enrollment before recovery. No automatic recovery may override Owner STOP.
+
+| Acceptance case | Required outcome |
+|---|---|
+| Modified artifact | DENY |
+| Replayed evidence or challenge | DENY |
+| Untrusted attestation issuer | DENY |
+| Wrong tenant or workload binding | DENY |
+| Missing proof of key possession | DENY |
+| Expired evidence | DENY |
+| Retired or revoked key | DENY |
+| Verifier unavailable | Fail closed |
+| Quarantined workload attempts recovery | DENY until authorized re-enrollment |
+| Valid attestation with active STOP | DENY |
+
+Reference architecture: [IETF RFC 9334 — RATS](https://www.rfc-editor.org/rfc/rfc9334.html). Preserve federated orchestration, AI Passport, Enterprise Skills, Guardian Core, Approval Gateway, Audit Ledger, Public/Private Boundary and CRYPTO IMPERIAL Ecosystem Boundary.
+
+**Status: DESIGN ONLY.** No hardware attestation, key rotation implementation, live quarantine service or independent acceptance is claimed. FREE_ONLY remains binding.
