@@ -7,7 +7,7 @@ import {ensurePrivateDatabaseFile} from './secure-db.mjs';
 // Starts stopped; generation changes invalidate previously issued permits.
 const digest=(generation,stopped,previous)=>createHash('sha256').update(JSON.stringify(['IMPERIAL:stop-audit:v1',generation,stopped,previous])).digest('hex');
 export class StopFence {
- #db; #anchor;
+ #db; #anchor; #lastDenial=null;
 
  constructor(path,anchor=null){
   if(anchor!==null){if(!(anchor.keys instanceof Map)||typeof anchor.domain!=='string'||typeof anchor.clock!=='function')throw Error('invalid anchor configuration');this.#anchor={keys:new Map(anchor.keys),domain:anchor.domain,clock:anchor.clock};}
@@ -46,23 +46,27 @@ export class StopFence {
    }catch{this.#db.exec('ROLLBACK');return false;}
   }catch{return false;}
  }
+ // Trusted host diagnostics only; never expose to untrusted callers.
+ lastDenial(){return this.#lastDenial;}
  reserve(org,id,generation,proof=null,challenge=null){
+  this.#lastDenial='INVALID_REQUEST';
+  let stage='INVALID_REQUEST';
   try{
    if(typeof org!=='string'||!org||org.length>128||typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id)||!Number.isSafeInteger(generation)||generation<0)return false;
-   this.#db.exec('BEGIN IMMEDIATE');
+   stage='BEGIN';this.#db.exec('BEGIN IMMEDIATE');
    try{
-    if(!this.verifyAudit())throw Error('audit integrity');
-    if(!this.#policyMatches())throw Error('anchor policy mismatch');
+    stage='AUDIT';if(!this.verifyAudit())throw Error('audit integrity');
+    stage='POLICY';if(!this.#policyMatches())throw Error('anchor policy mismatch');
     if(this.#anchor){
-     const state=this.state(),head=this.#db.prepare('SELECT digest FROM stop_audit ORDER BY generation DESC LIMIT 1').get();
+     stage='QUORUM';const state=this.state(),head=this.#db.prepare('SELECT digest FROM stop_audit ORDER BY generation DESC LIMIT 1').get();
      if(!state||state.stopped!==0||state.generation!==generation||!head||typeof challenge!=='string'||!verifyAnchorQuorum(proof?.payload,proof?.signatures,this.#anchor.keys,{domain:this.#anchor.domain,generation,digest:head.digest,challenge},this.#anchor.clock()))throw Error('anchor quorum');
-     if(this.#db.prepare('INSERT INTO used_anchor_challenge VALUES(?) ON CONFLICT DO NOTHING').run(challenge).changes!==1)throw Error('replayed proof');
+     stage='CHALLENGE';if(this.#db.prepare('INSERT INTO used_anchor_challenge VALUES(?) ON CONFLICT DO NOTHING').run(challenge).changes!==1)throw Error('replayed proof');
     }
-    const reserved=this.#db.prepare('INSERT INTO fenced_reservation(org,permit_id) SELECT ?,? FROM stop_fence WHERE id=1 AND stopped=0 AND generation=? ON CONFLICT(org,permit_id) DO NOTHING').run(org,id,generation).changes===1;
+    stage='RESERVATION';const reserved=this.#db.prepare('INSERT INTO fenced_reservation(org,permit_id) SELECT ?,? FROM stop_fence WHERE id=1 AND stopped=0 AND generation=? ON CONFLICT(org,permit_id) DO NOTHING').run(org,id,generation).changes===1;
     if(!reserved)throw Error('reservation denied');
-    this.#db.exec('COMMIT');return true;
-   }catch{this.#db.exec('ROLLBACK');return false;}
-  }catch{return false;}
+    stage='COMMIT';this.#db.exec('COMMIT');this.#lastDenial=null;return true;
+   }catch{this.#lastDenial=stage;this.#db.exec('ROLLBACK');return false;}
+  }catch{this.#lastDenial=stage;return false;}
  }
  verifyAudit(){
   try{
