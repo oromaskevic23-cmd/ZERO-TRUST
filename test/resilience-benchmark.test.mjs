@@ -25,7 +25,7 @@ for(const count of [10,100,1000])test('quorum benchmark '+count,{timeout:60000},
    const t=performance.now(),now=clock(),id=randomBytes(32).toString('hex');
    const payload={domain:'benchmark',generation:1,digest,challenge:randomBytes(32).toString('hex'),iat:now,exp:now+30};
    const proof={payload,signatures:pairs.slice(0,3).map((k,j)=>({id:String(j),signature:sign(null,checkpointBytes(payload),k.privateKey).toString('hex')}))};
-   assert.equal(fence.reserve('benchmark',id,1,proof,payload.challenge),true);
+   assert.equal(fence.reserve('benchmark',id,1,proof,payload.challenge),true,fence.lastDenial()??'reservation denied');
    samples.push(performance.now()-t);
   }
   const elapsed=performance.now()-start;
