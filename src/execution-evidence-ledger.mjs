@@ -1,0 +1,49 @@
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {ensurePrivateDatabaseFile} from './secure-db.mjs';
+import {evidenceBytes,verifyExecutionEvidence} from './execution-evidence.mjs';
+const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const genesis='0'.repeat(64);
+// Trusted host only. Local tamper evidence; not external immutability.
+export class ExecutionEvidenceLedger {
+ #db; #key; #domain; #clock; #fingerprint;
+ constructor(path,key,domain,clock){
+  if(key?.type!=='public'||key.asymmetricKeyType!=='ed25519'||typeof domain!=='string'||!domain||domain.length>128||typeof clock!=='function')throw Error('invalid ledger root');
+  this.#key=key;this.#domain=domain;this.#clock=clock;
+  this.#fingerprint=hash(['IMPERIAL:evidence-root:v1',domain,key.export({type:'spki',format:'der'}).toString('hex')]);
+  ensurePrivateDatabaseFile(path);this.#db=new DatabaseSync(path);
+  try{
+   this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS evidence_root (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS execution_evidence (seq INTEGER PRIMARY KEY, org TEXT NOT NULL, permit_id TEXT NOT NULL, receipt TEXT NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL, UNIQUE(org,permit_id)) STRICT; BEGIN IMMEDIATE');
+   this.#db.prepare('INSERT OR IGNORE INTO evidence_root VALUES(1,?)').run(this.#fingerprint);
+   if(!this.verify())throw Error('ledger integrity');
+   this.#db.exec('COMMIT');
+  }catch(e){this.#db.close();throw e;}
+ }
+ verify(){
+  try{
+   if(this.#db.prepare('SELECT fingerprint FROM evidence_root WHERE id=1').get()?.fingerprint!==this.#fingerprint)return false;
+   let seq=0,previous=genesis;
+   for(const row of this.#db.prepare('SELECT * FROM execution_evidence ORDER BY seq').all()){
+    const e=JSON.parse(row.receipt),p=e.payload;
+    if(row.seq!==++seq||row.previous!==previous||row.org!==p.org||row.permit_id!==p.operationDigest||!verifyExecutionEvidence(e,this.#key,{...p,domain:this.#domain},this.#clock())||row.digest!==hash(['IMPERIAL:evidence-chain:v1',seq,previous,evidenceBytes(p).toString('hex'),e.signature]))return false;
+    previous=row.digest;
+   }
+   return true;
+  }catch{return false;}
+ }
+ append(envelope){
+  try{
+   const e=structuredClone(envelope),p=e.payload;
+   this.#db.exec('BEGIN IMMEDIATE');
+   try{
+    if(!this.verify()||!verifyExecutionEvidence(e,this.#key,{...p,domain:this.#domain},this.#clock()))throw Error('invalid receipt');
+    const claim=this.#db.prepare('SELECT c.generation,o.subject FROM execution_claim c JOIN execution_outbox o ON c.org=o.org AND c.permit_id=o.permit_id AND c.generation=o.generation WHERE c.org=? AND c.permit_id=?').get(p.org,p.operationDigest);
+    if(!claim||claim.generation!==p.generation||claim.subject!==p.subject)throw Error('unregistered claim');
+    const head=this.#db.prepare('SELECT seq,digest FROM execution_evidence ORDER BY seq DESC LIMIT 1').get(),seq=(head?.seq??0)+1,previous=head?.digest??genesis;
+    this.#db.prepare('INSERT INTO execution_evidence VALUES(?,?,?,?,?,?)').run(seq,p.org,p.operationDigest,JSON.stringify(e),previous,hash(['IMPERIAL:evidence-chain:v1',seq,previous,evidenceBytes(p).toString('hex'),e.signature]));
+    this.#db.exec('COMMIT');return true;
+   }catch{this.#db.exec('ROLLBACK');return false;}
+  }catch{return false;}
+ }
+ close(){this.#db.close();}
+}
