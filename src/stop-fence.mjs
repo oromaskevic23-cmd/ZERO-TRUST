@@ -1,3 +1,4 @@
+import {admitIdentity} from './admission.mjs';
 import {verifyAnchorQuorum} from './anchor-quorum.mjs';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
@@ -50,7 +51,7 @@ export class StopFence {
  }
  // Trusted host diagnostics only; never expose to untrusted callers.
  lastDenial(){return this.#lastDenial;}
- reserve(org,id,generation,proof=null,challenge=null,subject=null,revocationEpoch=null){
+ reserve(org,id,generation,proof=null,challenge=null,subject=null,revocationEpoch=null,identity=null){
   this.#lastDenial='INVALID_REQUEST';
   let stage='INVALID_REQUEST';
   try{
@@ -68,6 +69,12 @@ export class StopFence {
     stage='REVOCATION';const floor=this.#db.prepare('SELECT epoch FROM revocation_floor WHERE org=?').get(org);
     if(floor&&(!Number.isSafeInteger(revocationEpoch)||revocationEpoch!==floor.epoch))throw Error('revocation epoch mismatch');
     if(revocationEpoch!==null&&!floor)throw Error('revocation floor missing');
+    if(identity!==null){
+     const {passport,revocation,trust,policy,now}=identity;
+     const claim=admitIdentity(passport,revocation,trust,{org,sub:subject,aud:policy.audience,cap:policy.capability},now);
+     const saved=this.#db.prepare('SELECT * FROM revocation_floor WHERE org=?').get(org);
+     if(!claim||!saved||claim.epoch!==revocationEpoch||saved.issued_at!==revocation.payload.iat||saved.issuer!==createHash('sha256').update(trust.revocationKey.export({type:'spki',format:'der'})).digest('hex')||saved.revoked_hash!==createHash('sha256').update(JSON.stringify([...revocation.payload.revoked].sort())).digest('hex'))throw Error('identity evidence mismatch');
+    }
     stage='QUARANTINE';if(subject!==null&&(typeof subject!=='string'||!subject||subject.length>128||this.#db.prepare('SELECT 1 FROM agent_quarantine WHERE org=? AND subject=?').get(org,subject)))throw Error('agent quarantined');
     stage='RESERVATION';const reserved=this.#db.prepare('INSERT INTO fenced_reservation(org,permit_id) SELECT ?,? FROM stop_fence WHERE id=1 AND stopped=0 AND generation=? ON CONFLICT(org,permit_id) DO NOTHING').run(org,id,generation).changes===1;
     if(!reserved)throw Error('reservation denied');
