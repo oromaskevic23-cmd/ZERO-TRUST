@@ -1,3 +1,4 @@
+import {operationDigest as digestOperation,verifyExecutionApproval} from './execution-approval.mjs';
 import {admitIdentity} from './admission.mjs';
 import {verifyAnchorQuorum} from './anchor-quorum.mjs';
 import {createHash} from 'node:crypto';
@@ -8,9 +9,14 @@ import {ensurePrivateDatabaseFile} from './secure-db.mjs';
 // Starts stopped; generation changes invalidate previously issued permits.
 const digest=(generation,stopped,previous)=>createHash('sha256').update(JSON.stringify(['IMPERIAL:stop-audit:v1',generation,stopped,previous])).digest('hex');
 export class StopFence {
- #db; #anchor; #identityRoot; #lastDenial=null;
+ #db; #anchor; #identityRoot; #executionRoot; #lastDenial=null;
 
- constructor(path,anchor=null,requireSubject=false,identityRoot=null){
+ constructor(path,anchor=null,requireSubject=false,identityRoot=null,executionRoot=null){
+  if(executionRoot!==null){
+   const {key,clock}=executionRoot;
+   if(!identityRoot||key?.type!=='public'||key.asymmetricKeyType!=='ed25519'||typeof clock!=='function')throw Error('invalid execution root');
+   this.#executionRoot={key,clock,fingerprint:createHash('sha256').update(JSON.stringify(['IMPERIAL:execution-root:v1',anchor?.domain,key.export({type:'spki',format:'der'}).toString('hex')])).digest('hex')};
+  }
   if(identityRoot!==null){
    const {trust,policy,clock}=identityRoot;
    if(!anchor||!requireSubject||!(trust?.identityKeys instanceof Map)||!trust.identityKeys.size||typeof clock!=='function'||!Number.isSafeInteger(trust.minimumEpoch)||trust.minimumEpoch<0||!['audience','capability'].every(k=>typeof policy?.[k]==='string'&&policy[k].length>0&&policy[k].length<=128))throw Error('invalid identity root');
@@ -23,7 +29,7 @@ export class StopFence {
   if(anchor!==null){if(!(anchor.keys instanceof Map)||typeof anchor.domain!=='string'||typeof anchor.clock!=='function')throw Error('invalid anchor configuration');this.#anchor={keys:new Map(anchor.keys),domain:anchor.domain,clock:anchor.clock};}
   ensurePrivateDatabaseFile(path);
   this.#db=new DatabaseSync(path);
-  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS execution_outbox (org TEXT NOT NULL, permit_id TEXT NOT NULL, subject TEXT NOT NULL, generation INTEGER NOT NULL, epoch INTEGER NOT NULL, operation_digest TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS local_effect (org TEXT NOT NULL, permit_id TEXT NOT NULL, subject TEXT NOT NULL, generation INTEGER NOT NULL, result_digest TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS revocation_floor (org TEXT PRIMARY KEY, issuer TEXT NOT NULL, epoch INTEGER NOT NULL, issued_at INTEGER NOT NULL, revoked_hash TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_root (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_policy (id INTEGER PRIMARY KEY CHECK(id=1)) STRICT; CREATE TABLE IF NOT EXISTS agent_quarantine (org TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(org,subject)) STRICT; CREATE TABLE IF NOT EXISTS anchor_policy (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS used_anchor_challenge (challenge TEXT PRIMARY KEY) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
+  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS execution_root (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS execution_outbox (org TEXT NOT NULL, permit_id TEXT NOT NULL, subject TEXT NOT NULL, generation INTEGER NOT NULL, epoch INTEGER NOT NULL, operation_digest TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS local_effect (org TEXT NOT NULL, permit_id TEXT NOT NULL, subject TEXT NOT NULL, generation INTEGER NOT NULL, result_digest TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS revocation_floor (org TEXT PRIMARY KEY, issuer TEXT NOT NULL, epoch INTEGER NOT NULL, issued_at INTEGER NOT NULL, revoked_hash TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_root (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_policy (id INTEGER PRIMARY KEY CHECK(id=1)) STRICT; CREATE TABLE IF NOT EXISTS agent_quarantine (org TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(org,subject)) STRICT; CREATE TABLE IF NOT EXISTS anchor_policy (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS used_anchor_challenge (challenge TEXT PRIMARY KEY) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
   try{
    this.#db.exec('BEGIN IMMEDIATE');
    if(this.#anchor){
@@ -35,10 +41,13 @@ export class StopFence {
    if(!this.#policyMatches())throw Error('anchor policy mismatch');
    if(this.#identityRoot)this.#db.prepare('INSERT OR IGNORE INTO identity_root VALUES(1,?)').run(this.#identityRoot.fingerprint);
    if(!this.#rootMatches())throw Error('identity root mismatch');
+   if(this.#executionRoot)this.#db.prepare('INSERT OR IGNORE INTO execution_root VALUES(1,?)').run(this.#executionRoot.fingerprint);
+   if(!this.#executionMatches())throw Error('execution root mismatch');
    if(requireSubject)this.#db.exec('INSERT OR IGNORE INTO identity_policy VALUES(1)');
    this.#db.exec('COMMIT');
   }catch(e){this.#db.close();throw e;}
  }
+ #executionMatches(){const row=this.#db.prepare('SELECT fingerprint FROM execution_root WHERE id=1').get();return this.#executionRoot?row?.fingerprint===this.#executionRoot.fingerprint:!row;}
  #rootMatches(){
   const row=this.#db.prepare('SELECT fingerprint FROM identity_root WHERE id=1').get();
   return this.#identityRoot?row?.fingerprint===this.#identityRoot.fingerprint:!row;
@@ -65,7 +74,7 @@ export class StopFence {
  }
  // Trusted host diagnostics only; never expose to untrusted callers.
  lastDenial(){return this.#lastDenial;}
- reserve(org,id,generation,proof=null,challenge=null,subject=null,revocationEpoch=null,identity=null,resultDigest=null,operationDigest=null){
+ reserve(org,id,generation,proof=null,challenge=null,subject=null,revocationEpoch=null,identity=null,resultDigest=null,operationDigest=null,execution=null){
   this.#lastDenial='INVALID_REQUEST';
   let stage='INVALID_REQUEST';
   try{
@@ -73,7 +82,7 @@ export class StopFence {
    stage='BEGIN';this.#db.exec('BEGIN IMMEDIATE');
    try{
     stage='AUDIT';if(!this.verifyAudit())throw Error('audit integrity');
-    stage='POLICY';if(!this.#policyMatches()||!this.#rootMatches())throw Error('anchor policy mismatch');
+    stage='POLICY';if(!this.#policyMatches()||!this.#rootMatches()||!this.#executionMatches())throw Error('anchor policy mismatch');
     if(this.#anchor){
      stage='QUORUM';const state=this.state(),head=this.#db.prepare('SELECT digest FROM stop_audit ORDER BY generation DESC LIMIT 1').get();
      if(!state||state.stopped!==0||state.generation!==generation||!head||typeof challenge!=='string'||!verifyAnchorQuorum(proof?.payload,proof?.signatures,this.#anchor.keys,{domain:this.#anchor.domain,generation,digest:head.digest,challenge},this.#anchor.clock()))throw Error('anchor quorum');
@@ -93,6 +102,10 @@ export class StopFence {
      if(!claim||!saved||claim.epoch!==revocationEpoch||saved.issued_at!==revocation.payload.iat||saved.issuer!==createHash('sha256').update(trust.revocationKey.export({type:'spki',format:'der'})).digest('hex')||saved.revoked_hash!==createHash('sha256').update(JSON.stringify([...revocation.payload.revoked].sort())).digest('hex'))throw Error('identity evidence mismatch');
     }
     stage='QUARANTINE';if(subject!==null&&(typeof subject!=='string'||!subject||subject.length>128||this.#db.prepare('SELECT 1 FROM agent_quarantine WHERE org=? AND subject=?').get(org,subject)))throw Error('agent quarantined');
+    if(this.#executionRoot){
+     stage='EXECUTION_APPROVAL';const op=execution?.operation;
+     if(!op||op.org!==org||op.subject!==subject||operationDigest!==id||digestOperation(op)!==id||!verifyExecutionApproval(op,execution.approval,this.#executionRoot.key,this.#anchor.domain,generation,this.#executionRoot.clock()))throw Error('execution approval required');
+    }
     stage='RESERVATION';const reserved=this.#db.prepare('INSERT INTO fenced_reservation(org,permit_id) SELECT ?,? FROM stop_fence WHERE id=1 AND stopped=0 AND generation=? ON CONFLICT(org,permit_id) DO NOTHING').run(org,id,generation).changes===1;
     if(!reserved)throw Error('reservation denied');
     if(resultDigest!==null){
