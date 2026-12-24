@@ -25,7 +25,7 @@ function fixture(run){
   peer=new EnterpriseReservation(path,owner.publicKey,'test',()=>120,anchor,checks);
   assert.equal(gate.command(command('RESUME',0)),true);
   db=new DatabaseSync(path);
-  const scope={org:'org',permitId:'a'.repeat(64),generation:1},nonce='b'.repeat(64);
+  const scope={org:'org',subject:'agent1',permitId:'a'.repeat(64),generation:1},nonce='b'.repeat(64);
   const payload={domain:'test',generation:1,digest:db.prepare('SELECT digest FROM stop_audit WHERE generation=1').get().digest,challenge:reservationChallenge(scope,nonce),iat:100,exp:150};
   const proof={payload,signatures:pairs.slice(0,3).map((k,i)=>({id:String(i),signature:sign(null,checkpointBytes(payload),k.privateKey).toString('hex')}))};
   run({gate,peer,db,scope,nonce,proof,command,setInject:f=>{inject=f;}});
