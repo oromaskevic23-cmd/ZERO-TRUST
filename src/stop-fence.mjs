@@ -29,7 +29,7 @@ export class StopFence {
   if(anchor!==null){if(!(anchor.keys instanceof Map)||typeof anchor.domain!=='string'||typeof anchor.clock!=='function')throw Error('invalid anchor configuration');this.#anchor={keys:new Map(anchor.keys),domain:anchor.domain,clock:anchor.clock};}
   ensurePrivateDatabaseFile(path);
   this.#db=new DatabaseSync(path);
-  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS execution_root (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS execution_outbox (org TEXT NOT NULL, permit_id TEXT NOT NULL, subject TEXT NOT NULL, generation INTEGER NOT NULL, epoch INTEGER NOT NULL, operation_digest TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS local_effect (org TEXT NOT NULL, permit_id TEXT NOT NULL, subject TEXT NOT NULL, generation INTEGER NOT NULL, result_digest TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS revocation_floor (org TEXT PRIMARY KEY, issuer TEXT NOT NULL, epoch INTEGER NOT NULL, issued_at INTEGER NOT NULL, revoked_hash TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_root (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_policy (id INTEGER PRIMARY KEY CHECK(id=1)) STRICT; CREATE TABLE IF NOT EXISTS agent_quarantine (org TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(org,subject)) STRICT; CREATE TABLE IF NOT EXISTS anchor_policy (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS used_anchor_challenge (challenge TEXT PRIMARY KEY) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
+  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS execution_root (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS execution_claim (org TEXT NOT NULL, permit_id TEXT NOT NULL, generation INTEGER NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS execution_outbox (org TEXT NOT NULL, permit_id TEXT NOT NULL, subject TEXT NOT NULL, generation INTEGER NOT NULL, epoch INTEGER NOT NULL, operation_digest TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS local_effect (org TEXT NOT NULL, permit_id TEXT NOT NULL, subject TEXT NOT NULL, generation INTEGER NOT NULL, result_digest TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS revocation_floor (org TEXT PRIMARY KEY, issuer TEXT NOT NULL, epoch INTEGER NOT NULL, issued_at INTEGER NOT NULL, revoked_hash TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_root (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS identity_policy (id INTEGER PRIMARY KEY CHECK(id=1)) STRICT; CREATE TABLE IF NOT EXISTS agent_quarantine (org TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(org,subject)) STRICT; CREATE TABLE IF NOT EXISTS anchor_policy (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS used_anchor_challenge (challenge TEXT PRIMARY KEY) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
   try{
    this.#db.exec('BEGIN IMMEDIATE');
    if(this.#anchor){
@@ -119,6 +119,27 @@ export class StopFence {
     stage='COMMIT';this.#db.exec('COMMIT');this.#lastDenial=null;return true;
    }catch{this.#lastDenial=stage;this.#db.exec('ROLLBACK');return false;}
   }catch{this.#lastDenial=stage;return false;}
+ }
+ // Single-use local claim, not permission to perform an external effect.
+ claimQueued(operation,approval,identity){
+  try{
+   if(!this.#executionRoot||!this.#identityRoot)return false;
+   const op=structuredClone(operation),a=structuredClone(approval),credentials=structuredClone(identity),id=digestOperation(op);
+   this.#db.exec('BEGIN IMMEDIATE');
+   try{
+    if(!this.verifyAudit()||!this.#policyMatches()||!this.#rootMatches()||!this.#executionMatches())throw Error('policy');
+    const state=this.state(),row=this.#db.prepare('SELECT * FROM execution_outbox WHERE org=? AND permit_id=?').get(op.org,id);
+    if(!row||!state||state.stopped!==0||state.generation!==row.generation||row.subject!==op.subject||row.operation_digest!==id)throw Error('stale operation');
+    if(!verifyExecutionApproval(op,a,this.#executionRoot.key,this.#anchor.domain,state.generation,this.#executionRoot.clock()))throw Error('approval');
+    const {trust,policy,clock}=this.#identityRoot,{passport,revocation}=credentials;
+    const claim=admitIdentity(passport,revocation,trust,{org:op.org,sub:op.subject,aud:policy.audience,cap:policy.capability},clock());
+    const saved=this.#db.prepare('SELECT * FROM revocation_floor WHERE org=?').get(op.org);
+    if(!claim||!saved||claim.epoch!==saved.epoch||row.epoch!==saved.epoch||saved.issued_at!==revocation.payload.iat||saved.issuer!==createHash('sha256').update(trust.revocationKey.export({type:'spki',format:'der'})).digest('hex')||saved.revoked_hash!==createHash('sha256').update(JSON.stringify([...revocation.payload.revoked].sort())).digest('hex'))throw Error('revocation');
+    if(this.#db.prepare('SELECT 1 FROM agent_quarantine WHERE org=? AND subject=?').get(op.org,op.subject))throw Error('quarantine');
+    if(this.#db.prepare('INSERT INTO execution_claim VALUES(?,?,?) ON CONFLICT DO NOTHING').run(op.org,id,state.generation).changes!==1)throw Error('duplicate claim');
+    this.#db.exec('COMMIT');return true;
+   }catch{this.#db.exec('ROLLBACK');return false;}
+  }catch{return false;}
  }
  verifyAudit(){
   try{
