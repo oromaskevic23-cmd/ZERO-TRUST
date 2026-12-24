@@ -10,10 +10,10 @@ import {StopFence} from '../src/stop-fence.mjs';
 import {checkpointBytes} from '../src/anchor-quorum.mjs';
 const url=new URL('../src/stop-fence.mjs',import.meta.url).href;
 const worker=`import {StopFence} from ${JSON.stringify(url)};import {readFileSync} from 'node:fs';import {createPublicKey} from 'node:crypto';
-const [path,input]=process.argv.slice(1);const data=JSON.parse(readFileSync(input,'utf8'));const keys=new Map(data.keys.map(([id,pem])=>[id,createPublicKey(pem)]));const f=new StopFence(path,{keys,domain:'test',clock:()=>120});let accepted=0;for(const item of data.items)if(f.reserve('org',item.id,1,item.proof,item.proof.payload.challenge))accepted++;f.close();console.log(accepted);`;
+const [path,input]=process.argv.slice(1);const data=JSON.parse(readFileSync(input,'utf8'));const keys=new Map(data.keys.map(([id,pem])=>[id,createPublicKey(pem)]));const f=new StopFence(path,{keys,domain:'test',clock:()=>120});let accepted=0;for(const item of data.items)if(f.reserve('org',item.id,1,item.proof,item.proof.payload.challenge))accepted++;else if(f.state()?.stopped===0)console.error(f.lastDenial());f.close();console.log(accepted);`;
 function run(path,input){return new Promise((resolve,reject)=>{
  const p=spawn(process.execPath,['--input-type=module','-e',worker,path,input]);let out='',err='';
- p.stdout.on('data',d=>out+=d);p.stderr.on('data',d=>err+=d);p.on('error',reject);p.on('close',code=>code===0?resolve(Number(out.trim())):reject(Error(err)));
+ p.stdout.on('data',d=>out+=d);p.stderr.on('data',d=>err+=d);p.on('error',reject);p.on('close',code=>code===0?(err.includes('QUORUM')||err.includes('BEGIN')||err.includes('RESERVATION')||err.includes('AUDIT')||err.includes('POLICY')||err.includes('CHALLENGE')||err.includes('COMMIT')?reject(Error(err)):resolve(Number(out.trim()))):reject(Error(err)));
 });}
 for(const count of [10,100,1000])test('concurrent quorum '+count,{timeout:60000},async()=>{
  const dir=mkdtempSync(join(tmpdir(),'zt-parallel-')),path=join(dir,'state.db');
