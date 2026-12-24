@@ -1,3 +1,4 @@
+import {verifyAnchorQuorum} from './anchor-quorum.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {ensurePrivateDatabaseFile} from './secure-db.mjs';
@@ -42,6 +43,20 @@ export class ExecutionEvidenceLedger {
     const head=this.#db.prepare('SELECT seq,digest FROM execution_evidence ORDER BY seq DESC LIMIT 1').get(),seq=(head?.seq??0)+1,previous=head?.digest??genesis;
     this.#db.prepare('INSERT INTO execution_evidence VALUES(?,?,?,?,?,?)').run(seq,p.org,p.operationDigest,JSON.stringify(e),previous,hash(['IMPERIAL:evidence-chain:v1',seq,previous,evidenceBytes(p).toString('hex'),e.signature]));
     this.#db.exec('COMMIT');return true;
+   }catch{this.#db.exec('ROLLBACK');return false;}
+  }catch{return false;}
+ }
+ // Caller supplies independently pinned keys and a fresh challenge.
+ // Exact head comparison; no claim of independent anchor deployment.
+ verifyAnchored(proof,keys,challenge){
+  try{
+   this.#db.exec('BEGIN');
+   try{
+    if(!this.verify())throw Error('integrity');
+    const head=this.#db.prepare('SELECT seq,digest FROM execution_evidence ORDER BY seq DESC LIMIT 1').get();
+    const domain='evidence:'+this.#domain;
+    const result=verifyAnchorQuorum(proof?.payload,proof?.signatures,keys,{domain,generation:head?.seq??0,digest:head?.digest??genesis,challenge},this.#clock());
+    this.#db.exec('COMMIT');return result;
    }catch{this.#db.exec('ROLLBACK');return false;}
   }catch{return false;}
  }
