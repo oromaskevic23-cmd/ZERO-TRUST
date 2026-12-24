@@ -13,7 +13,7 @@ export class StopFence {
   if(anchor!==null){if(!(anchor.keys instanceof Map)||typeof anchor.domain!=='string'||typeof anchor.clock!=='function')throw Error('invalid anchor configuration');this.#anchor={keys:new Map(anchor.keys),domain:anchor.domain,clock:anchor.clock};}
   ensurePrivateDatabaseFile(path);
   this.#db=new DatabaseSync(path);
-  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS anchor_policy (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS used_anchor_challenge (challenge TEXT PRIMARY KEY) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
+  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS agent_quarantine (org TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(org,subject)) STRICT; CREATE TABLE IF NOT EXISTS anchor_policy (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS used_anchor_challenge (challenge TEXT PRIMARY KEY) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
   try{
    this.#db.exec('BEGIN IMMEDIATE');
    if(this.#anchor){
@@ -48,7 +48,7 @@ export class StopFence {
  }
  // Trusted host diagnostics only; never expose to untrusted callers.
  lastDenial(){return this.#lastDenial;}
- reserve(org,id,generation,proof=null,challenge=null){
+ reserve(org,id,generation,proof=null,challenge=null,subject=null){
   this.#lastDenial='INVALID_REQUEST';
   let stage='INVALID_REQUEST';
   try{
@@ -62,6 +62,7 @@ export class StopFence {
      if(!state||state.stopped!==0||state.generation!==generation||!head||typeof challenge!=='string'||!verifyAnchorQuorum(proof?.payload,proof?.signatures,this.#anchor.keys,{domain:this.#anchor.domain,generation,digest:head.digest,challenge},this.#anchor.clock()))throw Error('anchor quorum');
      stage='CHALLENGE';if(this.#db.prepare('INSERT INTO used_anchor_challenge VALUES(?) ON CONFLICT DO NOTHING').run(challenge).changes!==1)throw Error('replayed proof');
     }
+    stage='QUARANTINE';if(subject!==null&&(typeof subject!=='string'||!subject||subject.length>128||this.#db.prepare('SELECT 1 FROM agent_quarantine WHERE org=? AND subject=?').get(org,subject)))throw Error('agent quarantined');
     stage='RESERVATION';const reserved=this.#db.prepare('INSERT INTO fenced_reservation(org,permit_id) SELECT ?,? FROM stop_fence WHERE id=1 AND stopped=0 AND generation=? ON CONFLICT(org,permit_id) DO NOTHING').run(org,id,generation).changes===1;
     if(!reserved)throw Error('reservation denied');
     stage='COMMIT';this.#db.exec('COMMIT');this.#lastDenial=null;return true;
