@@ -47,3 +47,36 @@ A quorum certificate alone does not prove freshness. Protected admission must ob
 Resource-side enforcement must independently verify the scoped Approval Gateway permit, current denial state and audit-before-effect requirements. Preserve federated organization isolation, AI Passport, Enterprise Skills, Guardian Core, Audit Ledger, Public/Private Boundary and CRYPTO IMPERIAL Ecosystem Boundary.
 
 **Status: DESIGN ONLY.** No anchor deployment, protocol implementation, integration tests or independent QA is claimed by this section.
+
+## Continuous authorization — proposed resource enforcement contract
+
+Identity admission is not execution authorization. Every protected resource operation requires a fresh, scoped decision from Guardian Core and an Approval Gateway permit. The resource enforcement point must independently validate issuer, organization, workload identity, resource, action, intent digest, expiry, nonce and current revocation/denial state. Enterprise Skills describe capability but cannot grant authority.
+
+The enforcement point must reject missing, malformed, stale or ambiguous state. Owner STOP and Architect Veto dominate ordinary approval. Each organization maintains isolated policy and identity namespaces under its federated orchestrator. No cross-tenant authority is inherited.
+
+### Execution lifecycle
+
+1. Authenticate workload and verify AI Passport.
+2. Evaluate current revocation and denial state using the external anchor contract.
+3. Evaluate Guardian Core policy and obtain a scoped Approval Gateway permit.
+4. Bind permit to exact resource, action and intent; persist audit-before-effect evidence.
+5. Atomically consume the permit and enforce the protected effect within the resource's transaction boundary where supported. For external effects, require idempotency and reconciliation; do not claim exactly-once delivery.
+6. Recheck authority for subsequent operations and bounded long-running execution checkpoints. On STOP, prevent new effects and initiate authorized cancellation; already committed effects cannot necessarily be reversed.
+
+### Required negative tests
+
+| Case | Expected result |
+|---|---|
+| Passport revoked after initial admission | Next protected effect denied |
+| STOP activated after permit issuance | Uncommitted protected effect denied where atomic fencing is supported |
+| Concurrent duplicate permit | At most one local committed effect |
+| Resource or intent substituted | Denied |
+| Cross-organization permit | Denied |
+| Policy or revocation source unavailable | Fail closed |
+| Audit persistence unavailable | No protected effect |
+| External effect outcome unknown | Reconcile; no blind retry |
+| Long-running workload loses authority | Deny subsequent effects; initiate cancellation |
+
+The STOP/effect race requires resource-side fencing and a defined linearization point. A remote check followed by an unguarded write is insufficient. Public/Private Boundary and CRYPTO IMPERIAL Ecosystem Boundary remain mandatory.
+
+**Status: DESIGN ONLY.** No live revocation service, resource enforcement point, transport identity, cancellation integration or independent test result is established by this contract.
