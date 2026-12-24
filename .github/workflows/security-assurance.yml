@@ -28,3 +28,9 @@ jobs:
           npm --version
       - name: Security regression
         run: npm test
+      - name: Software bill of materials
+        run: npm sbom --sbom-format=cyclonedx --package-lock-only > sbom.cdx.json
+      - name: Source integrity evidence
+        run: |
+          git ls-files -z | sort -z | xargs -0 sha256sum
+          sha256sum sbom.cdx.json
