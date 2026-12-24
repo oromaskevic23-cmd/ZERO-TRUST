@@ -1,0 +1,29 @@
+import {OwnerAuthority} from './owner-authority.mjs';
+import {createHash} from 'node:crypto';
+const checksRequired=['identity','skills','guardian','approval','isolation','boundary','audit'];
+export function reservationChallenge(scope,nonce){
+ if(typeof nonce!=='string'||!/^[a-f0-9]{64}$/.test(nonce))throw Error('invalid nonce');
+ return createHash('sha256').update(JSON.stringify(['IMPERIAL:reservation:v1',scope.org,scope.permitId,scope.generation,nonce])).digest('hex');
+}
+// Trusted host reference composition; no external effect or process isolation.
+export class EnterpriseReservation {
+ #owner; #checks;
+ constructor(path,key,domain,clock,anchor,checks){
+  if(!anchor||anchor.domain!==domain||checksRequired.some(n=>typeof checks?.[n]!=='function'))throw Error('mandatory security configuration');
+  this.#checks=Object.freeze(Object.fromEntries(checksRequired.map(n=>[n,checks[n]])));
+  this.#owner=new OwnerAuthority(path,key,domain,clock,anchor);
+ }
+ command(envelope){return this.#owner.command(envelope);}
+ reserve(request,proof,nonce){
+  try{
+   const {org,permitId,generation}=structuredClone(request);
+   if(typeof org!=='string'||!org||org.length>128||typeof permitId!=='string'||!/^[a-f0-9]{64}$/.test(permitId)||!Number.isSafeInteger(generation)||generation<0)return false;
+   const scope=Object.freeze({org,permitId,generation}),evidence=structuredClone(proof);
+   const state=this.#owner.state();
+   if(!state||state.stopped!==0||state.generation!==generation)return false;
+   for(const n of checksRequired)if(this.#checks[n](scope)!==true)return false;
+   return this.#owner.reserve(org,permitId,generation,evidence,reservationChallenge(scope,nonce));
+  }catch{return false;}
+ }
+ close(){this.#owner.close();}
+}
