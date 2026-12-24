@@ -11,7 +11,7 @@ export class EnterpriseReservation {
  constructor(path,key,domain,clock,anchor,checks){
   if(!anchor||anchor.domain!==domain||checksRequired.some(n=>typeof checks?.[n]!=='function'))throw Error('mandatory security configuration');
   this.#checks=Object.freeze(Object.fromEntries(checksRequired.map(n=>[n,checks[n]])));
-  this.#owner=new OwnerAuthority(path,key,domain,clock,anchor);
+  this.#owner=new OwnerAuthority(path,key,domain,clock,anchor,true);
  }
  command(envelope){return this.#owner.command(envelope);}
  reserve(request,proof,nonce){
