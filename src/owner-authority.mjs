@@ -1,0 +1,18 @@
+import {StopFence} from './stop-fence.mjs';
+import {applyOwnerCommand} from './owner-command.mjs';
+
+// Trusted host constructs this facade. Not an OS/process isolation boundary.
+export class OwnerAuthority {
+ #fence; #key; #domain; #clock;
+ constructor(path,key,domain,clock=()=>Math.floor(Date.now()/1000)){
+  if(key?.type!=='public'||key.asymmetricKeyType!=='ed25519'||typeof domain!=='string'||!domain||domain.length>128||typeof clock!=='function')throw Error('invalid trust configuration');
+  this.#key=key;this.#domain=domain;this.#clock=clock;
+  this.#fence=new StopFence(path);
+ }
+ command(envelope){
+  try{return applyOwnerCommand(envelope,this.#key,this.#domain,this.#clock(),this.#fence);}catch{return false;}
+ }
+ state(){return this.#fence.state();}
+ reserve(org,id,generation){return this.#fence.reserve(org,id,generation);}
+ close(){this.#fence.close();}
+}
