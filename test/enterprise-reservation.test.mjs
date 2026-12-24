@@ -15,7 +15,7 @@ test('enterprise reservation requires all controls and permit-bound quorum',()=>
  let denied='',gate,db;
  const names=['identity','skills','guardian','approval','isolation','boundary','audit'];
  const checks=Object.fromEntries(names.map(n=>[n,()=>denied!==n]));
- const scope={org:'org',permitId:'a'.repeat(64),generation:1},nonce='b'.repeat(64);
+ const scope={org:'org',subject:'agent1',permitId:'a'.repeat(64),generation:1},nonce='b'.repeat(64);
  try{
  assert.throws(()=>new EnterpriseReservation(path,owner.publicKey,'test',()=>120,null,checks));
  gate=new EnterpriseReservation(path,owner.publicKey,'test',()=>120,anchor,checks);
@@ -27,6 +27,8 @@ test('enterprise reservation requires all controls and permit-bound quorum',()=>
  const proof={payload,signatures:pairs.slice(0,3).map((k,i)=>({id:String(i),signature:sign(null,checkpointBytes(payload),k.privateKey).toString('hex')}))};
  for(const n of names){denied=n;assert.equal(gate.reserve(scope,proof,nonce),false);}
  denied='';
+ assert.equal(gate.reserve({...scope,subject:undefined},proof,nonce),false);
+ assert.equal(gate.reserve({...scope,subject:'agent2'},proof,nonce),false);
  assert.equal(gate.reserve({...scope,permitId:'c'.repeat(64)},proof,nonce),false);
  assert.equal(gate.reserve(scope,proof,nonce),true);
  assert.equal(gate.reserve(scope,proof,nonce),false);
