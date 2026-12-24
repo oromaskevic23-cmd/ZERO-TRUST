@@ -31,7 +31,12 @@ export class StopFence {
  reserve(org,id,generation){
   try{
    if(typeof org!=='string'||!org||org.length>128||typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id)||!Number.isSafeInteger(generation)||generation<0)return false;
-   return this.#db.prepare('INSERT INTO fenced_reservation(org,permit_id) SELECT ?,? FROM stop_fence WHERE id=1 AND stopped=0 AND generation=? ON CONFLICT(org,permit_id) DO NOTHING').run(org,id,generation).changes===1;
+   this.#db.exec('BEGIN IMMEDIATE');
+   try{
+    if(!this.verifyAudit())throw Error('audit integrity');
+    const reserved=this.#db.prepare('INSERT INTO fenced_reservation(org,permit_id) SELECT ?,? FROM stop_fence WHERE id=1 AND stopped=0 AND generation=? ON CONFLICT(org,permit_id) DO NOTHING').run(org,id,generation).changes===1;
+    this.#db.exec('COMMIT');return reserved;
+   }catch{this.#db.exec('ROLLBACK');return false;}
   }catch{return false;}
  }
  verifyAudit(){
