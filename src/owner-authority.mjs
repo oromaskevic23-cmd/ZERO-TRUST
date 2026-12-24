@@ -13,6 +13,6 @@ export class OwnerAuthority {
   try{return applyOwnerCommand(envelope,this.#key,this.#domain,this.#clock(),this.#fence);}catch{return false;}
  }
  state(){return this.#fence.state();}
- reserve(org,id,generation,proof,challenge){return this.#fence.reserve(org,id,generation,proof,challenge);}
+ reserve(org,id,generation,proof,challenge,subject=null){return this.#fence.reserve(org,id,generation,proof,challenge,subject);}
  close(){this.#fence.close();}
 }
