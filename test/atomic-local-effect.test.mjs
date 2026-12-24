@@ -1,0 +1,48 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,sign} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {StopFence} from '../src/stop-fence.mjs';
+import {RevocationFloor} from '../src/revocation-floor.mjs';
+import {passportBytes} from '../src/index.mjs';
+import {revocationBytes} from '../src/revocation.mjs';
+import {checkpointBytes} from '../src/anchor-quorum.mjs';
+test('protected local result and reservation commit or roll back together',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'zt-root-')),path=join(dir,'state.db');
+ const issuer=generateKeyPairSync('ed25519'),rogue=generateKeyPairSync('ed25519'),revoker=generateKeyPairSync('ed25519');
+ const pairs=Array.from({length:4},()=>generateKeyPairSync('ed25519'));
+ const anchor={domain:'test',clock:()=>120,keys:new Map(pairs.map((p,i)=>[String(i),p.publicKey]))};
+ const trust={identityKeys:new Map([['i',issuer.publicKey]]),revocationKey:revoker.publicKey,minimumEpoch:2};
+ const policy={audience:'worker',capability:'read'},root={trust,policy,clock:()=>120};
+ const signed=(payload,bytes,key)=>({payload,signature:sign(null,bytes(payload),key.privateKey).toString('hex')});
+ const pp={v:1,kid:'i',sub:'agent',org:'demo',aud:'worker',cap:'read',iat:100,exp:200};
+ const passport=signed(pp,passportBytes,issuer),revocation=signed({v:1,org:'demo',epoch:2,iat:100,exp:150,revoked:[]},revocationBytes,revoker);
+ let old,f,r,db;
+ try{
+ old=new StopFence(path,anchor,true);
+ f=new StopFence(path,anchor,true,root);
+ r=new RevocationFloor(path);assert.equal(r.observe(revocation,trust,'demo',120),true);
+ assert.equal(f.transition(false,0),true);
+ db=new DatabaseSync(path);
+ const challenge='b'.repeat(64),payload={domain:'test',generation:1,digest:db.prepare('SELECT digest FROM stop_audit WHERE generation=1').get().digest,challenge,iat:100,exp:150};
+ const proof={payload,signatures:pairs.slice(0,3).map((k,i)=>({id:String(i),signature:sign(null,checkpointBytes(payload),k.privateKey).toString('hex')}))};
+ const reserve=(identity,resultDigest='c'.repeat(64))=>f.reserve('demo','a'.repeat(64),1,proof,challenge,'agent',2,identity,resultDigest);
+ assert.equal(old.reserve('demo','a'.repeat(64),1,proof,challenge,'agent',2),false);
+ assert.throws(()=>new StopFence(path,anchor,true));
+ assert.throws(()=>new StopFence(path,anchor,true,{...root,trust:{...trust,identityKeys:new Map([['i',rogue.publicKey]])}}));
+ assert.equal(reserve(null),false);
+ assert.equal(reserve({passport:signed(pp,passportBytes,rogue),revocation,trust:{...trust,identityKeys:new Map([['i',rogue.publicKey]])}}),false);
+ assert.equal(reserve({passport:signed({...pp,exp:110},passportBytes,issuer),revocation,now:105}),false);
+ f.close();f=new StopFence(path,anchor,true,root);
+ assert.equal(reserve({passport,revocation},'invalid'),false);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM fenced_reservation').get().n,0);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM local_effect').get().n,0);
+ assert.equal(reserve({passport,revocation}),true);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM local_effect').get().n,1);
+ assert.equal(db.prepare('SELECT result_digest FROM local_effect').get().result_digest,'c'.repeat(64));
+ assert.equal(reserve({passport,revocation}),false);
+ }finally{db?.close();r?.close();f?.close();old?.close();rmSync(dir,{recursive:true,force:true});}
+});
