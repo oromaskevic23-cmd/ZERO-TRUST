@@ -1,3 +1,4 @@
+import {verifyAnchorQuorum} from './anchor-quorum.mjs';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {ensurePrivateDatabaseFile} from './secure-db.mjs';
@@ -6,11 +7,13 @@ import {ensurePrivateDatabaseFile} from './secure-db.mjs';
 // Starts stopped; generation changes invalidate previously issued permits.
 const digest=(generation,stopped,previous)=>createHash('sha256').update(JSON.stringify(['IMPERIAL:stop-audit:v1',generation,stopped,previous])).digest('hex');
 export class StopFence {
- #db;
- constructor(path){
+ #db; #anchor;
+
+ constructor(path,anchor=null){
+  if(anchor!==null){if(!(anchor.keys instanceof Map)||typeof anchor.domain!=='string'||typeof anchor.clock!=='function')throw Error('invalid anchor configuration');this.#anchor={keys:new Map(anchor.keys),domain:anchor.domain,clock:anchor.clock};}
   ensurePrivateDatabaseFile(path);
   this.#db=new DatabaseSync(path);
-  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
+  this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS stop_fence (id INTEGER PRIMARY KEY CHECK(id=1), stopped INTEGER NOT NULL CHECK(stopped IN (0,1)), generation INTEGER NOT NULL CHECK(generation>=0)) STRICT; INSERT OR IGNORE INTO stop_fence VALUES(1,1,0); CREATE TABLE IF NOT EXISTS fenced_reservation (org TEXT NOT NULL, permit_id TEXT NOT NULL, PRIMARY KEY(org,permit_id)) STRICT; CREATE TABLE IF NOT EXISTS used_anchor_challenge (challenge TEXT PRIMARY KEY) STRICT; CREATE TABLE IF NOT EXISTS stop_audit (generation INTEGER PRIMARY KEY, stopped INTEGER NOT NULL, previous TEXT NOT NULL, digest TEXT NOT NULL) STRICT;');
  }
  state(){try{return this.#db.prepare('SELECT stopped,generation FROM stop_fence WHERE id=1').get()??null;}catch{return null;}}
  // Caller must authenticate Owner authority independently.
@@ -28,14 +31,20 @@ export class StopFence {
    }catch{this.#db.exec('ROLLBACK');return false;}
   }catch{return false;}
  }
- reserve(org,id,generation){
+ reserve(org,id,generation,proof=null,challenge=null){
   try{
    if(typeof org!=='string'||!org||org.length>128||typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id)||!Number.isSafeInteger(generation)||generation<0)return false;
    this.#db.exec('BEGIN IMMEDIATE');
    try{
     if(!this.verifyAudit())throw Error('audit integrity');
+    if(this.#anchor){
+     const state=this.state(),head=this.#db.prepare('SELECT digest FROM stop_audit ORDER BY generation DESC LIMIT 1').get();
+     if(!state||state.stopped!==0||state.generation!==generation||!head||typeof challenge!=='string'||!verifyAnchorQuorum(proof?.payload,proof?.signatures,this.#anchor.keys,{domain:this.#anchor.domain,generation,digest:head.digest,challenge},this.#anchor.clock()))throw Error('anchor quorum');
+     if(this.#db.prepare('INSERT INTO used_anchor_challenge VALUES(?) ON CONFLICT DO NOTHING').run(challenge).changes!==1)throw Error('replayed proof');
+    }
     const reserved=this.#db.prepare('INSERT INTO fenced_reservation(org,permit_id) SELECT ?,? FROM stop_fence WHERE id=1 AND stopped=0 AND generation=? ON CONFLICT(org,permit_id) DO NOTHING').run(org,id,generation).changes===1;
-    this.#db.exec('COMMIT');return reserved;
+    if(!reserved)throw Error('reservation denied');
+    this.#db.exec('COMMIT');return true;
    }catch{this.#db.exec('ROLLBACK');return false;}
   }catch{return false;}
  }
