@@ -1,14 +1,71 @@
 <p align="center"><img src="assets/branding/banner.svg" alt="ZERO TRUST — Identity & Trust Infrastructure" width="100%"/></p>
 
-# ZERO TRUST
+<h1 align="center">ZERO TRUST</h1>
+<p align="center"><strong>Identity &amp; Trust Infrastructure for IMPERIAL Core</strong><br/>Never trust. Always verify.</p>
 
-**Identity & Trust Infrastructure · IMPERIAL Core**
+<p align="center"><a href="ARCHITECTURE.md">Architecture</a> · <a href="THREAT_MODEL.md">Threat model</a> · <a href="SECURITY.md">Security</a> · <a href="evidence/LOCAL_TEST_EVIDENCE.md">Evidence</a> · <a href="ROADMAP.md">Roadmap</a></p>
 
-*Never trust. Always verify.*
+> **Design principle:** Identity is not authority. A verified agent must never acquire permission to act merely because its identity is valid.
 
-Verifies a signed, short-lived laboratory AI Passport against an explicitly trusted Ed25519 public key, expected organization, audience, subject and capability.
+**Release posture:** Local tested reference · Independent QA pending · Not production deployed.
 
-**Status: LOCAL TESTED REFERENCE / INDEPENDENT QA PENDING.** No production deployment, certification or real Owner enrollment is claimed.
+## Executive overview
+
+Autonomous AI systems introduce a distinct trust problem: an agent may have a valid identity and still request an unauthorized action. ZERO TRUST is the identity and trust infrastructure component of IMPERIAL Core, designed to separate identity verification, capability description, policy decisions, execution approval and evidence.
+
+The intended architecture supports independent organizations, federated domain orchestrators and dynamically sized teams of Nano Core Agents. No implicit trust is granted by network location, organizational membership or a successful identity check.
+
+## Architecture at a glance
+
+The following diagram describes the target architecture, not a deployed end-to-end system.
+
+```mermaid
+flowchart TD
+    A["Architect / Owner"] --> H["HANTER"]
+    H --> O["Federated Domain Orchestrators"]
+    O --> N["Nano Core Agents"]
+    N --> P["AI Passport / Enterprise Skills"]
+    P --> Z["ZERO TRUST: identity admission"]
+    Z --> G["Guardian Core: policy"]
+    G --> AG["Approval Gateway: execution permit"]
+    AG --> R["Runtime Domain Isolation / resource enforcement"]
+    R --> L["Audit Ledger"]
+    S["Owner STOP / Architect Veto"] -. deny precedence .-> G
+    S -. deny precedence .-> AG
+    C["CYBER HAK"] -. monitoring and response .-> R
+```
+
+| Control | Responsibility |
+| --- | --- |
+| AI Passport | Establish workload identity |
+| Enterprise Skills | Describe capabilities; do not grant execution authority |
+| ZERO TRUST | Verify signed identity and admission constraints |
+| Guardian Core | Evaluate deterministic policy |
+| Approval Gateway | Control execution permits |
+| Runtime Domain Isolation | Enforce execution boundaries in the target architecture |
+| Audit Ledger | Record evidence |
+| Owner STOP / Architect Veto | Preserve denial precedence; never grant authority |
+| CYBER HAK | Threat detection and response |
+
+Public/Private Boundary and CRYPTO IMPERIAL Ecosystem Boundary remain explicit architectural constraints. Deny by default and fail closed at protected boundaries.
+
+## Implementation and assurance
+
+| Capability | Current evidence |
+| --- | --- |
+| Signed short-lived AI Passport verification | Local reference implementation |
+| Expected organization, audience, subject and capability | Local reference implementation |
+| Signed revocation snapshots and monotonic epoch floor | Local reference implementation |
+| Persistent rollback protection | Local SQLite reference; trusted host and directory required |
+| Workload attestation, live revocation, certificate rotation | Not implemented |
+| Transport identity and resource-side enforcement | Not implemented |
+| Independent QA and production deployment | Not established |
+
+Historical developer-run evidence dated 2026-11-16 records **26/26 local tests and 11/11 integration tests passing**. These are historical results, not a fresh CI run or independent certification. See [test evidence and limitations](evidence/LOCAL_TEST_EVIDENCE.md).
+
+## Standards orientation
+
+[NIST SP 800-207 — Zero Trust Architecture](https://doi.org/10.6028/NIST.SP.800-207) is a useful external reference for evaluating the target design. This repository does not claim NIST compliance, certification or completed control mapping.
 
 ## Quick start
 
