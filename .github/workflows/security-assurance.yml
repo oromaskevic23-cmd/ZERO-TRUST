@@ -32,5 +32,17 @@ jobs:
         run: npm sbom --sbom-format=cyclonedx --package-lock-only > sbom.cdx.json
       - name: Source integrity evidence
         run: |
-          git ls-files -z | sort -z | xargs -0 sha256sum
-          sha256sum sbom.cdx.json
+          mkdir -p assurance
+          git ls-files -z | sort -z | xargs -0 sha256sum > assurance/source.sha256
+          cp sbom.cdx.json assurance/
+          git rev-parse HEAD > assurance/commit.txt
+          node --version > assurance/node.txt
+          npm --version > assurance/npm.txt
+          (cd assurance && sha256sum source.sha256 sbom.cdx.json commit.txt node.txt npm.txt > manifest.sha256 && sha256sum -c manifest.sha256)
+      - name: Publish evidence bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: assurance-node-${{ matrix.node }}
+          path: assurance/
+          if-no-files-found: error
+          retention-days: 30
