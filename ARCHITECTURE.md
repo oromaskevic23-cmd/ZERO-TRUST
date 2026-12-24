@@ -21,3 +21,29 @@ This repository is an isolated reference, not a deployed service, certification 
 ## Current boundary
 
 Workload attestation, certificate rotation, live revocation, transport identity and resource-side enforcement are not implemented.
+
+## External monotonic anchor — proposed integration contract
+
+The local revocation floor is not sufficient against database replacement. Integrate the existing IMPERIAL Core external trust anchor rather than creating an independent root authority.
+
+Each checkpoint must bind protocol version, organization, authority generation, epoch and revocation digest using canonical serialization and domain-separated signatures. Require three distinct valid signatures from four explicitly pinned independent anchor identities. Duplicate signers never count. Membership changes require separately authorized governance; an agent cannot change the trust set.
+
+A quorum certificate alone does not prove freshness. Protected admission must obtain a fresh challenge-bound quorum response or deny. Each honest anchor must persist its highest committed checkpoint and refuse conflicting digests at the same epoch or lower epochs. Quorum intersection is two members; safety requires at most one Byzantine member and durable non-equivocation by honest members. A complete consensus and recovery protocol remains necessary; this contract is not such a protocol.
+
+### Acceptance gates
+
+| Scenario | Required outcome |
+|---|---|
+| Two valid signatures | DENY |
+| Duplicate signer or unknown key | DENY |
+| Wrong organization or authority generation | DENY |
+| Stale or replayed challenge | DENY |
+| Same epoch with conflicting digest | DENY |
+| Local database restored to older epoch | DENY until verified recovery |
+| Anchor unavailable or partitioned | DENY protected admission |
+| Owner STOP active | DENY regardless of quorum |
+| Valid fresh quorum | Identity admission only; no execution permit |
+
+Resource-side enforcement must independently verify the scoped Approval Gateway permit, current denial state and audit-before-effect requirements. Preserve federated organization isolation, AI Passport, Enterprise Skills, Guardian Core, Audit Ledger, Public/Private Boundary and CRYPTO IMPERIAL Ecosystem Boundary.
+
+**Status: DESIGN ONLY.** No anchor deployment, protocol implementation, integration tests or independent QA is claimed by this section.
